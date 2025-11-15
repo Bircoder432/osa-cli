@@ -1,0 +1,126 @@
+package cmd
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/ThisIsHyum/osago"
+	"github.com/ThisIsHyum/osago/types"
+	"github.com/jedib0t/go-pretty/v6/table"
+	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
+	"github.com/thisishyum/osa-cli/config"
+)
+
+var schedulesCmd = &cobra.Command{
+	Use:   "schedules",
+	Short: "get schedules",
+	Run: func(cmd *cobra.Command, args []string) {
+		ctx := context.Background()
+		groupId := viper.GetUint("groupId")
+		client := osago.NewClient(viper.GetString("url"), config.Timeout)
+
+		if groupId == 0 {
+			cobra.CheckErr("provide --groupId or write to config")
+		}
+
+		var schedules []types.Schedule
+
+		date := viper.GetString("date")
+		week := viper.GetString("week")
+		weekday := viper.GetString("weekday")
+		day := viper.GetString("day")
+
+		if (date != "" && (week != "" || weekday != "" || day != "")) ||
+			(day != "" && (week != "" || weekday != "" || date != "")) {
+			cobra.CheckErr("use only one of --date or (--week with or without --weekday) or --day")
+		}
+
+		switch {
+		case date != "":
+			d, err := time.Parse("01-02-2006", date)
+			cobra.CheckErr(err)
+			schedule, err := client.GetScheduleForDate(ctx, groupId, d)
+			cobra.CheckErr(err)
+			schedules = append(schedules, schedule)
+		case day != "":
+			var schedule types.Schedule
+			var err error
+			switch day {
+			case "today":
+				schedule, err = client.GetScheduleForToday(ctx, groupId)
+			case "tomorrow":
+				schedule, err = client.GetScheduleForTomorrow(ctx, groupId)
+			default:
+				err = fmt.Errorf("day must be one of: today, tomorrow")
+			}
+			cobra.CheckErr(err)
+			schedules = append(schedules, schedule)
+		case weekday != "":
+			d, err := time.Parse("Monday", weekday)
+			cobra.CheckErr(err)
+			weekday := d.Weekday()
+
+			var schedule types.Schedule
+			switch week {
+			case "previous":
+				schedule, err = client.GetScheduleForWeekdayOfPreviousWeek(ctx, groupId, weekday)
+			case "current", "":
+				schedule, err = client.GetScheduleForWeekday(ctx, groupId, weekday)
+			case "next":
+				schedule, err = client.GetScheduleForWeekdayOfNextWeek(ctx, groupId, weekday)
+			default:
+				err = fmt.Errorf("week must be one of: previous, current, next")
+			}
+			cobra.CheckErr(err)
+			schedules = append(schedules, schedule)
+		case week != "":
+			var err error
+			switch week {
+			case "previous":
+				schedules, err = client.GetSchedulesForPreviousWeek(ctx, groupId)
+			case "current":
+				schedules, err = client.GetSchedulesForCurrentWeek(ctx, groupId)
+			case "next":
+				schedules, err = client.GetSchedulesForNextWeek(ctx, groupId)
+			default:
+				err = fmt.Errorf("week must be one of: previous, current, next")
+			}
+			cobra.CheckErr(err)
+		default:
+			cobra.CheckErr("provide one of --date, (--week with or without --weekday), or --day")
+			return
+		}
+
+		group, err := client.GetGroup(ctx, groupId)
+		cobra.CheckErr(err)
+
+		printSchedules(cmd, group, schedules...)
+	},
+}
+
+func init() {
+	schedulesCmd.Flags().Uint("groupId", 0, "id of group")
+	schedulesCmd.Flags().String("date", "", "date of schedule")
+	schedulesCmd.Flags().String("week", "", "")
+	schedulesCmd.Flags().String("weekday", "", "")
+	schedulesCmd.Flags().String("day", "", "")
+}
+
+func printSchedules(cmd *cobra.Command, groupName fmt.Stringer, schedules ...types.Schedule) {
+	for _, schedule := range schedules {
+		tbl := table.NewWriter()
+		tbl.AppendHeader(table.Row{groupName, "", "", schedule.Date.Format("2006-01-02")})
+		tbl.AppendHeader(table.Row{"TITLE", "TEACHER", "CABINET", "BEGINS", "ENDS"})
+		tbl.SetColumnConfigs([]table.ColumnConfig{{Name: "TITLE", WidthMax: 60}})
+		for _, lesson := range schedule.Lessons {
+			teacher := strings.ReplaceAll(lesson.Teacher, "/", "\n")
+			cabinet := strings.ReplaceAll(lesson.Cabinet, "/", "\n")
+			tbl.AppendRow(table.Row{lesson.Title, teacher, cabinet, lesson.StartTime.Format("15:04"), lesson.EndTime.Format("15:04")})
+			tbl.AppendSeparator()
+		}
+		cmd.Println(tbl.Render())
+	}
+}
